@@ -10,6 +10,7 @@
       <div class="bg-halo" aria-hidden="true"></div>
       <canvas id="scene"></canvas>
 
+      <div id="agents-bubbles" class="agents-bubbles" aria-hidden="true"></div>
       <div id="hover-tooltip" class="hover-tooltip" aria-hidden="true"></div>
 
       <div class="hud-bottom-left">
@@ -23,6 +24,19 @@
         <button class="micro-pill" data-mood="focus" type="button">Focus</button>
         <span class="hud-sep" aria-hidden="true"></span>
         <button id="btn-reset" class="micro-btn" type="button">Reset</button>
+        <div class="agents-menu-wrap">
+          <button id="btn-agents" class="micro-btn" type="button" aria-expanded="false">Agents</button>
+          <div id="agents-menu" class="agents-menu is-hidden" role="menu">
+            <button id="btn-demo-agents" class="agents-menu-item" type="button">
+              <span>Démo Agents</span>
+              <span class="agents-menu-state" data-state>OFF</span>
+            </button>
+            <button id="btn-toggle-bubbles" class="agents-menu-item" type="button">
+              <span>Bulles d’action</span>
+              <span class="agents-menu-state is-on" data-state>ON</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <aside id="inspector-drawer" class="drawer" aria-hidden="true">

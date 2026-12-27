@@ -1,6 +1,7 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 
 const TELEMETRY_TTL_MS = 1500;
@@ -118,7 +119,11 @@ async function getTelemetry() {
 
 function ensureConfig(rootDir) {
   const cfgPath = path.join(rootDir, 'local-config.json');
-  const fallback = { gitRepos: [rootDir], githubUser: DEFAULT_GITHUB_USER };
+  const fallback = {
+    gitRepos: [rootDir],
+    githubUser: DEFAULT_GITHUB_USER,
+    bridgeToken: crypto.randomBytes(24).toString('hex'),
+  };
   try {
     if (!fs.existsSync(cfgPath)) {
       fs.writeFileSync(cfgPath, JSON.stringify(fallback, null, 2) + '\n', 'utf8');
@@ -130,11 +135,76 @@ function ensureConfig(rootDir) {
       : [rootDir];
     const githubUser =
       typeof parsed.githubUser === 'string' ? parsed.githubUser.trim() : DEFAULT_GITHUB_USER;
-    return { gitRepos, githubUser };
+    let bridgeToken = typeof parsed.bridgeToken === 'string' ? parsed.bridgeToken.trim() : '';
+    if (!bridgeToken) {
+      bridgeToken = crypto.randomBytes(24).toString('hex');
+      const updated = { ...parsed, gitRepos, githubUser, bridgeToken };
+      fs.writeFileSync(cfgPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+    }
+    return { gitRepos, githubUser, bridgeToken };
   } catch {
     // ignore corrupt config and fall back safely
   }
   return fallback;
+}
+
+const VALID_AGENT_STATES = new Set(['idle', 'reading', 'editing', 'running', 'delegating', 'done']);
+const VALID_ROOM_ACTIONS = new Set(['mood', 'lamp', 'palette', 'assign_task']);
+const agentStates = new Map([
+  ['boss', { agentId: 'boss', state: 'idle', target: null, message: '', updatedAt: Date.now() }],
+  ['worker_1', { agentId: 'worker_1', state: 'idle', target: null, message: '', updatedAt: Date.now() }],
+  ['worker_2', { agentId: 'worker_2', state: 'idle', target: null, message: '', updatedAt: Date.now() }],
+]);
+const sseClients = new Set();
+
+function isLoopback(req) {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function isAuthorizedToken(req, expectedToken) {
+  const provided = req.headers['x-qg-token'];
+  if (typeof provided !== 'string' || !expectedToken) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expectedToken, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function readJsonBody(req, limitBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limitBytes) {
+        reject(new Error('payload_too_large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('invalid_json'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function broadcastSse(eventName, payload) {
+  const data = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(data);
+    } catch {
+      sseClients.delete(res);
+    }
+  }
 }
 
 function isoDate(d) {
@@ -447,8 +517,8 @@ async function getGithubStats(rootDir) {
   }
 }
 
-function sendJson(res, payload) {
-  res.statusCode = 200;
+function sendJson(res, payload, status = 200) {
+  res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.end(JSON.stringify(payload));
@@ -459,13 +529,95 @@ export default function localBridgePlugin() {
     name: 'qg3d-local-bridge',
     configureServer(server) {
       const rootDir = server.config.root || process.cwd();
-      // Prime CPU sample & ensure local-config.json exists on server start
+      // Prime CPU sample & ensure local-config.json (with bridgeToken) exists on server start
       prevCpuTimes = sampleCpuTotals();
-      ensureConfig(rootDir);
+      const bootCfg = ensureConfig(rootDir);
+      let bridgeToken = bootCfg.bridgeToken;
+
+      const heartbeat = setInterval(() => {
+        for (const res of sseClients) {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            sseClients.delete(res);
+          }
+        }
+      }, 20000);
+      heartbeat.unref?.();
+
+      server.httpServer?.on('close', () => {
+        clearInterval(heartbeat);
+        for (const res of sseClients) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+        sseClients.clear();
+      });
 
       server.middlewares.use(async (req, res, next) => {
         const url = (req.url || '').split('?')[0];
+
+        if (req.method === 'POST' && (url === '/api/agent-event' || url === '/api/room-control')) {
+          if (!isLoopback(req)) {
+            return sendJson(res, { ok: false, error: 'forbidden_host' }, 403);
+          }
+          bridgeToken = ensureConfig(rootDir).bridgeToken || bridgeToken;
+          if (!isAuthorizedToken(req, bridgeToken)) {
+            return sendJson(res, { ok: false, error: 'unauthorized' }, 401);
+          }
+
+          let body;
+          try {
+            body = await readJsonBody(req);
+          } catch {
+            return sendJson(res, { ok: false, error: 'invalid_json' }, 400);
+          }
+
+          if (url === '/api/agent-event') {
+            const agentId = typeof body?.agentId === 'string' ? body.agentId.trim() : '';
+            const state = typeof body?.state === 'string' ? body.state.trim() : '';
+            const target = typeof body?.target === 'string' ? body.target.trim() : null;
+            const message = typeof body?.message === 'string' ? body.message.trim().slice(0, 120) : '';
+            if (!agentId || !VALID_AGENT_STATES.has(state)) {
+              return sendJson(res, { ok: false, error: 'invalid_event' }, 400);
+            }
+            const ev = { agentId, state, target, message, updatedAt: Date.now() };
+            agentStates.set(agentId, ev);
+            broadcastSse('agent-event', ev);
+            return sendJson(res, { ok: true, event: ev }, 200);
+          }
+
+          const action = typeof body?.action === 'string' ? body.action.trim() : '';
+          if (!VALID_ROOM_ACTIONS.has(action)) {
+            return sendJson(res, { ok: false, error: 'invalid_action' }, 400);
+          }
+          const cmd = { action, value: body?.value ?? null, timestamp: Date.now() };
+          broadcastSse('room-control', cmd);
+          return sendJson(res, { ok: true, command: cmd }, 200);
+        }
+
         if (req.method !== 'GET') return next();
+
+        if (url === '/api/agent-stream') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-transform');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+
+          sseClients.add(res);
+          const snapshot = Array.from(agentStates.values());
+          res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+
+          req.on('close', () => {
+            sseClients.delete(res);
+          });
+          return;
+        }
 
         if (url === '/api/telemetry') {
           try {

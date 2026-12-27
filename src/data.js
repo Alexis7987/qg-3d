@@ -63,6 +63,12 @@ export const ZONE_META = {
       target: [1.72, 1.52, -1.85],
     },
   },
+  Pomodoro_Timer: {
+    id: 'Pomodoro_Timer',
+    label: 'Minuteur Pomodoro',
+    subtitle: 'Clic: démarrer/pause · Shift+clic: démo 5s',
+    hasPanel: false,
+  },
 };
 
 export const ACTIVITY_DATA = {

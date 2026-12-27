@@ -1,0 +1,23 @@
+{
+  "qg-3d-agent-status": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file|grep_search|find_by_name|list_dir|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/send-event.mjs --hook --agent worker_1",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/send-event.mjs --hook --agent worker_1",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -929,9 +929,23 @@ export function createPanelController({
     drawerEl.setAttribute('aria-hidden', 'true');
   }
 
+  function addTask(title, tag = 'Agent') {
+    const clean = typeof title === 'string' ? title.trim().slice(0, 64) : '';
+    if (!clean) return;
+    tasksState.unshift({
+      id: `t_${Date.now()}`,
+      title: clean,
+      tag: typeof tag === 'string' && tag.trim() ? tag.trim().slice(0, 12) : 'Agent',
+      done: false,
+    });
+    commitTasks();
+    if (activeZone === 'Monitor_Side') renderMonitorSide();
+  }
+
   return {
     open,
     close,
+    addTask,
     getActiveZone: () => activeZone,
   };
 }
