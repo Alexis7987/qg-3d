@@ -9,6 +9,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { MOODS, TERMINAL_LOGS, ZONE_META } from './data.js';
 import { createPanelController } from './panels.js';
+import { createAgentsManager } from './agents3d.js';
+import { createCozyProps } from './cozyProps.js';
 
 // ---------------------------------------------------------------------------
 // Renderer & Scene
@@ -17,6 +19,11 @@ const canvas = document.getElementById('scene');
 const tooltipEl = document.getElementById('hover-tooltip');
 const btnGlobal = document.getElementById('btn-global');
 const btnReset = document.getElementById('btn-reset');
+const btnAgents = document.getElementById('btn-agents');
+const agentsMenu = document.getElementById('agents-menu');
+const btnDemoAgents = document.getElementById('btn-demo-agents');
+const btnToggleBubbles = document.getElementById('btn-toggle-bubbles');
+const agentsBubblesEl = document.getElementById('agents-bubbles');
 const moodBtns = Array.from(document.querySelectorAll('[data-mood]'));
 
 const renderer = new THREE.WebGLRenderer({
@@ -324,8 +331,11 @@ function createMainMonitorLive() {
     [0, 96, '#6B7280'],
   ];
   const baseBars = [0.42, 0.65, 0.51, 0.80, 0.68, 0.45, 0.74, 0.88, 0.62, 0.55, 0.78, 0.48];
+  let liveMeta = { tag: 'DÉMO', range: '7J', points: null };
+  let lastT = 0;
 
-  function draw(t) {
+  function draw(t, activity = 0) {
+    lastT = t;
     ctx.fillStyle = '#0E1218';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.fillStyle = '#141922';
@@ -339,6 +349,12 @@ function createMainMonitorLive() {
       ctx.arc(20 + i * 16, 15, 4, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    ctx.fillStyle = '#6BA4E8';
+    ctx.font = '500 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${liveMeta.tag} · ${liveMeta.range}`, c.width - 18, 20);
+    ctx.textAlign = 'left';
 
     ctx.fillStyle = '#11161E';
     ctx.fillRect(0, 31, 180, c.height - 31);
@@ -365,8 +381,9 @@ function createMainMonitorLive() {
     });
 
     // Subtle blinking cursor at end of line 6
-    if (Math.sin(t * 3.8) > 0) {
-      ctx.fillStyle = '#6BA4E8';
+    const cursorRate = activity > 0.5 ? 9.0 : 3.8;
+    if (Math.sin(t * cursorRate) > 0) {
+      ctx.fillStyle = activity > 0.5 ? '#FFB86B' : '#6BA4E8';
       ctx.fillRect(236 + 2 * 24 + 142, 60 + 5 * 26, 3, 11);
     }
 
@@ -384,16 +401,20 @@ function createMainMonitorLive() {
       ctx.stroke();
     }
 
-    const pts = [
-      [646, 224 + Math.sin(t * 0.7) * 10],
-      [692, 198 + Math.cos(t * 0.65) * 12],
-      [740, 208 + Math.sin(t * 0.55 + 1.0) * 11],
-      [790, 158 + Math.cos(t * 0.6 + 0.6) * 13],
-      [840, 174 + Math.sin(t * 0.75 + 2.0) * 11],
-      [892, 126 + Math.cos(t * 0.5 + 1.4) * 12],
-      [944, 140 + Math.sin(t * 0.65 + 2.8) * 10],
-      [988, 112 + Math.cos(t * 0.7 + 0.3) * 11],
-    ];
+    const rawPts = liveMeta.points && liveMeta.points.length >= 2 ? liveMeta.points : null;
+    const sampleCount = rawPts ? Math.min(12, rawPts.length) : 12;
+    const maxRaw = rawPts ? Math.max(1, ...rawPts) : 1;
+    const normPts = Array.from({ length: sampleCount }, (_, i) => {
+      if (!rawPts) return baseBars[i % baseBars.length];
+      const idx = Math.floor((i / Math.max(1, sampleCount - 1)) * (rawPts.length - 1));
+      return Math.max(0.08, rawPts[idx] / maxRaw);
+    });
+
+    const pts = normPts.slice(0, 8).map((v, i, arr) => {
+      const x = 646 + (i / Math.max(1, arr.length - 1)) * (988 - 646);
+      const y = 248 - v * 124 + Math.sin(t * 0.7 + i * 0.8) * 5;
+      return [x, y];
+    });
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) {
@@ -413,18 +434,26 @@ function createMainMonitorLive() {
     ctx.fillStyle = ag;
     ctx.fill();
 
-    baseBars.forEach((v, i) => {
-      const wave = Math.sin(t * 1.1 + i * 0.62) * 0.09;
-      const bh = Math.max(0.18, Math.min(0.95, v + wave)) * 92;
-      ctx.fillStyle = i === 7 ? 'rgba(255, 184, 107, 0.72)' : 'rgba(156, 163, 175, 0.24)';
-      ctx.fillRect(646 + i * 29, 412 - bh, 18, bh);
+    const barGap = (988 - 646) / normPts.length;
+    normPts.forEach((v, i) => {
+      const wave = Math.sin(t * 1.1 + i * 0.62) * 0.05;
+      const bh = Math.max(0.10, Math.min(0.95, v + wave)) * 96;
+      ctx.fillStyle = v > 0.78 ? 'rgba(255, 184, 107, 0.72)' : 'rgba(156, 163, 175, 0.24)';
+      ctx.fillRect(646 + i * barGap, 412 - bh, Math.max(10, barGap - 8), bh);
     });
 
     tex.needsUpdate = true;
   }
 
+  function setData(meta) {
+    if (meta && typeof meta === 'object') {
+      liveMeta = meta;
+      draw(lastT);
+    }
+  }
+
   draw(0);
-  return { tex, draw };
+  return { tex, draw, setData };
 }
 
 function createSideMonitorLive() {
@@ -440,7 +469,7 @@ function createSideMonitorLive() {
   let currentTasks = [];
   let lastT = 0;
 
-  function draw(t) {
+  function draw(t, activity = 0) {
     lastT = t;
     ctx.fillStyle = '#0E1218';
     ctx.fillRect(0, 0, c.width, c.height);
@@ -547,6 +576,71 @@ function createSideMonitorLive() {
 
 const mainScreenLive = createMainMonitorLive();
 const sideScreenLive = createSideMonitorLive();
+const agents = createAgentsManager({ scene, overlayEl: agentsBubblesEl });
+const cozyProps = createCozyProps({ scene });
+
+const PALETTE_STORAGE_KEY = 'qg3d.palette.v1';
+const ROOM_PREFS_KEY = 'qg3d.roomPrefs.v1';
+
+function loadSavedPalette() {
+  try {
+    const raw = window.localStorage.getItem(PALETTE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePalette(patch) {
+  try {
+    const cur = loadSavedPalette();
+    window.localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify({ ...cur, ...patch }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadRoomPrefs() {
+  try {
+    const raw = window.localStorage.getItem(ROOM_PREFS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRoomPrefs(patch) {
+  try {
+    const cur = loadRoomPrefs();
+    window.localStorage.setItem(ROOM_PREFS_KEY, JSON.stringify({ ...cur, ...patch }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// Live room-control palette targets (screens are strictly excluded)
+const savedPalette = loadSavedPalette();
+const paletteTargets = {
+  wallMats: [],
+  deskMats: [agents.getSideDeskMats().deskMat],
+  accentMats: [agents.getSideDeskMats().accentMat, cozyProps.pomodoroAccentMat],
+  wallColor: parseHexColor(savedPalette.wall),
+  deskColor: parseHexColor(savedPalette.desk),
+  accentColor: parseHexColor(savedPalette.accent),
+};
+
+function parseHexColor(val) {
+  if (typeof val !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(val.trim())) return null;
+  return new THREE.Color(val.trim());
+}
+
+// Apply saved accent/desk colors immediately to procedural props
+if (paletteTargets.deskColor) {
+  paletteTargets.deskMats.forEach((m) => m.color.copy(paletteTargets.deskColor));
+}
+if (paletteTargets.accentColor) {
+  paletteTargets.accentMats.forEach((m) => m.color.copy(paletteTargets.accentColor));
+}
 
 // ---------------------------------------------------------------------------
 // Subtle floating dust motes inside the warm desk lamp beam
@@ -603,11 +697,12 @@ const dust = createDustMotes();
 // ---------------------------------------------------------------------------
 // Interactive state (Lamp, PC mode, Moods, Camera focus)
 // ---------------------------------------------------------------------------
-let lampOn = true;
+const savedPrefs = loadRoomPrefs();
+let lampOn = typeof savedPrefs.lampOn === 'boolean' ? savedPrefs.lampOn : true;
 let lampHovered = false;
 let pcMode = 'auto';
 let lastTelemetryLoad = { cpu: 30, gpu: 30, temp: 46 };
-let currentMood = 'night';
+let currentMood = typeof savedPrefs.mood === 'string' ? savedPrefs.mood : 'night';
 
 const MOOD_PRESETS = {
   night: {
@@ -737,10 +832,17 @@ controls.addEventListener('start', () => {
   camAnim.active = false;
 });
 
-function setMood(moodId) {
+function setMood(moodId, persist = true) {
   if (!MOOD_PRESETS[moodId]) return;
   currentMood = moodId;
   moodBtns.forEach((b) => b.classList.toggle('is-active', b.dataset.mood === moodId));
+  if (persist) saveRoomPrefs({ mood: moodId });
+}
+if (MOOD_PRESETS[currentMood]) {
+  setMood(currentMood, false);
+} else {
+  currentMood = 'night';
+  setMood('night', false);
 }
 
 function cycleMood() {
@@ -777,6 +879,9 @@ const panelCtrl = createPanelController({
   onTelemetrySample: (sample) => {
     lastTelemetryLoad = sample;
   },
+  onMainScreenUpdate: (meta) => {
+    mainScreenLive.setData(meta);
+  },
 });
 
 moodBtns.forEach((btn) => {
@@ -784,6 +889,106 @@ moodBtns.forEach((btn) => {
 });
 btnGlobal.addEventListener('click', resetView);
 btnReset.addEventListener('click', resetView);
+
+// Agents mini-menu (demo team + toggle bubbles)
+btnAgents.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const isHidden = agentsMenu.classList.toggle('is-hidden');
+  btnAgents.setAttribute('aria-expanded', String(!isHidden));
+});
+btnDemoAgents.addEventListener('click', () => {
+  const next = !agents.isDemoEnabled();
+  agents.setDemoEnabled(next);
+  const st = btnDemoAgents.querySelector('[data-state]');
+  if (st) {
+    st.textContent = next ? 'ON' : 'OFF';
+    st.classList.toggle('is-on', next);
+  }
+});
+btnToggleBubbles.addEventListener('click', () => {
+  const next = !agents.isBubblesVisible();
+  agents.setBubblesVisible(next);
+  const st = btnToggleBubbles.querySelector('[data-state]');
+  if (st) {
+    st.textContent = next ? 'ON' : 'OFF';
+    st.classList.toggle('is-on', next);
+  }
+});
+document.addEventListener('click', (e) => {
+  if (!agentsMenu.classList.contains('is-hidden') && !e.target.closest('.agents-menu-wrap')) {
+    agentsMenu.classList.add('is-hidden');
+    btnAgents.setAttribute('aria-expanded', 'false');
+  }
+});
+
+// SSE bridge for live agent events & room-control
+const MOOD_ALIAS = { nuit: 'night', night: 'night', pluie: 'rain', rain: 'rain', focus: 'focus' };
+function connectAgentStream() {
+  if (typeof EventSource === 'undefined') return;
+  const es = new EventSource('/api/agent-stream');
+  es.addEventListener('snapshot', (e) => {
+    try {
+      const list = JSON.parse(e.data);
+      if (Array.isArray(list)) list.forEach((ev) => agents.applyEvent(ev));
+    } catch {
+      // ignore malformed snapshot
+    }
+  });
+  es.addEventListener('agent-event', (e) => {
+    try {
+      const ev = JSON.parse(e.data);
+      agents.applyEvent(ev);
+    } catch {
+      // ignore malformed event
+    }
+  });
+  es.addEventListener('room-control', (e) => {
+    try {
+      const cmd = JSON.parse(e.data);
+      if (!cmd || typeof cmd !== 'object') return;
+      if (cmd.action === 'mood') {
+        const mapped = MOOD_ALIAS[String(cmd.value || '').toLowerCase()];
+        if (mapped) setMood(mapped);
+      } else if (cmd.action === 'lamp') {
+        if (cmd.value === 'on' || cmd.value === true) {
+          lampOn = true;
+          saveRoomPrefs({ lampOn: true });
+        } else if (cmd.value === 'off' || cmd.value === false) {
+          lampOn = false;
+          saveRoomPrefs({ lampOn: false });
+        }
+      } else if (cmd.action === 'palette' && cmd.value && typeof cmd.value === 'object') {
+        const w = parseHexColor(cmd.value.wall);
+        const d = parseHexColor(cmd.value.desk);
+        const a = parseHexColor(cmd.value.accent);
+        const patch = {};
+        if (w) {
+          paletteTargets.wallColor = w;
+          patch.wall = cmd.value.wall.trim();
+        }
+        if (d) {
+          paletteTargets.deskColor = d;
+          patch.desk = cmd.value.desk.trim();
+        }
+        if (a) {
+          paletteTargets.accentColor = a;
+          patch.accent = cmd.value.accent.trim();
+        }
+        if (Object.keys(patch).length > 0) savePalette(patch);
+      } else if (cmd.action === 'assign_task' && cmd.value && typeof cmd.value === 'object') {
+        const worker = typeof cmd.value.worker === 'string' && cmd.value.worker.trim() ? cmd.value.worker.trim() : 'worker_1';
+        const text = typeof cmd.value.text === 'string' ? cmd.value.text.trim() : '';
+        if (text) {
+          panelCtrl.addTask(text, worker === 'worker_2' ? 'W2' : 'W1');
+          agents.applyEvent({ agentId: 'boss', state: 'delegating', target: worker, message: text });
+        }
+      }
+    } catch {
+      // ignore malformed control command
+    }
+  });
+}
+connectAgentStream();
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
@@ -839,6 +1044,22 @@ loader.load(
           if (obj.material) {
             obj.material = obj.material.clone();
             obj.material.shadowSide = THREE.DoubleSide;
+          }
+        }
+
+        // Collect live-recolorable materials (walls, desk wood, accent — never screen textures)
+        const isScreenMesh = name === 'Monitor_Main_Screen' || name === 'Monitor_Side_Screen';
+        if (!isScreenMesh && obj.material && obj.material.color) {
+          const matName = obj.material.name || '';
+          if (matName === 'Wall_Slate' && !paletteTargets.wallMats.includes(obj.material)) {
+            paletteTargets.wallMats.push(obj.material);
+          } else if (name === 'Desk_Top' || name === 'Desk_Drawer_Front') {
+            if (!name.startsWith('Desk_Top')) obj.material = obj.material.clone();
+            if (!paletteTargets.deskMats.includes(obj.material)) {
+              paletteTargets.deskMats.push(obj.material);
+            }
+          } else if (matName === 'Accent_Amber' && !paletteTargets.accentMats.includes(obj.material)) {
+            paletteTargets.accentMats.push(obj.material);
           }
         }
 
@@ -929,10 +1150,26 @@ loader.load(
     });
 
     scene.add(root);
+    if (paletteTargets.wallColor) {
+      paletteTargets.wallMats.forEach((m) => m.color.copy(paletteTargets.wallColor));
+    }
+    if (paletteTargets.deskColor) {
+      paletteTargets.deskMats.forEach((m) => m.color.copy(paletteTargets.deskColor));
+    }
+    if (paletteTargets.accentColor) {
+      paletteTargets.accentMats.forEach((m) => m.color.copy(paletteTargets.accentColor));
+    }
+    agents.attachToRoom(root);
   },
   undefined,
   (err) => console.error('Failed to load room.glb:', err)
 );
+
+// Register Pomodoro timer meshes as clickable
+cozyProps.pomodoroRoot.traverse((obj) => {
+  if (obj.isMesh) raycastTargets.push(obj);
+});
+zoneRoots.set('Pomodoro_Timer', cozyProps.pomodoroRoot);
 
 // ---------------------------------------------------------------------------
 // Raycasting (hover highlight + click vs orbit drag threshold)
@@ -1010,6 +1247,11 @@ canvas.addEventListener('pointerup', (e) => {
 
   if (zid === 'Desk_Lamp') {
     lampOn = !lampOn;
+    saveRoomPrefs({ lampOn });
+    return;
+  }
+  if (zid === 'Pomodoro_Timer') {
+    cozyProps.togglePomodoro(e.shiftKey);
     return;
   }
   if (zid === 'Window_Frame') {
@@ -1178,9 +1420,24 @@ function animate() {
     rp.needsUpdate = true;
   }
 
+  // Smooth live palette transitions
+  if (paletteTargets.wallColor) {
+    paletteTargets.wallMats.forEach((m) => m.color.lerp(paletteTargets.wallColor, damp));
+  }
+  if (paletteTargets.deskColor) {
+    paletteTargets.deskMats.forEach((m) => m.color.lerp(paletteTargets.deskColor, damp));
+  }
+  if (paletteTargets.accentColor) {
+    paletteTargets.accentMats.forEach((m) => m.color.lerp(paletteTargets.accentColor, damp));
+  }
+
+  // Update 3D agents, cozy props (cat + Pomodoro) & projected 2D micro-bubbles
+  agents.update(delta, elapsed, camera, window.innerWidth, window.innerHeight);
+  cozyProps.update(delta, elapsed);
+
   // Live screen CanvasTexture redraws (throttled cleanly for 60 fps headroom)
   if (elapsed - lastMainDraw > 0.10) {
-    mainScreenLive.draw(elapsed);
+    mainScreenLive.draw(elapsed, agents.getWorker1Activity());
     lastMainDraw = elapsed;
   }
   if (elapsed - lastSideDraw > 0.14) {

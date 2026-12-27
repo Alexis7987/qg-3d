@@ -42,12 +42,15 @@ export function createPanelController({
   getPcMode,
   onTasksChange,
   onTelemetrySample,
+  onMainScreenUpdate,
 }) {
   let activeZone = null;
   let activeRange = '7J';
+  let mainSource = 'github'; // 'local' | 'github'
   let taskFilter = 'all';
   let tasksState = loadTasks();
   let gitState = null;
+  let githubState = null;
   let pcDataSource = 'live'; // 'live' | 'demo'
 
   // Notify 3D Monitor_Side immediately with persisted tasks
@@ -65,6 +68,7 @@ export function createPanelController({
   let pcTimer = null;
   let pcAbort = null;
   let gitAbort = null;
+  let githubAbort = null;
   let chartTooltipEl = null;
 
   closeBtn.addEventListener('click', () => {
@@ -83,6 +87,10 @@ export function createPanelController({
     if (gitAbort) {
       gitAbort.abort();
       gitAbort = null;
+    }
+    if (githubAbort) {
+      githubAbort.abort();
+      githubAbort = null;
     }
   }
 
@@ -116,7 +124,7 @@ export function createPanelController({
   }
 
   // -------------------------------------------------------------------------
-  // 1. Monitor_Main : D3 aire + barres + survol + 7J / 30J (Git live / démo)
+  // 1. Monitor_Main : Local (/api/git) vs GitHub (/api/github) + 7J / 30J
   // -------------------------------------------------------------------------
   async function fetchGitData() {
     if (gitAbort) gitAbort.abort();
@@ -124,26 +132,119 @@ export function createPanelController({
     try {
       const res = await fetch('/api/git', { signal: gitAbort.signal, cache: 'no-store' });
       if (!res.ok) throw new Error('git api error');
-      const data = await res.json();
-      gitState = data;
-      if (activeZone === 'Monitor_Main') renderMonitorMain(false);
+      gitState = await res.json();
+      if (activeZone === 'Monitor_Main' && mainSource === 'local') renderMonitorMain(false);
     } catch {
-      // keep demo fallback silently
+      // silent fallback
+    }
+  }
+
+  async function fetchGithubData(rerenderZone) {
+    if (githubAbort) githubAbort.abort();
+    githubAbort = new AbortController();
+    try {
+      const res = await fetch('/api/github', { signal: githubAbort.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error('github api error');
+      githubState = await res.json();
+      if (rerenderZone === 'Monitor_Main' && activeZone === 'Monitor_Main' && mainSource === 'github') {
+        renderMonitorMain(false);
+      } else if (
+        (rerenderZone === 'Wall_Frame' || rerenderZone === 'Shelf') &&
+        (activeZone === 'Wall_Frame' || activeZone === 'Shelf')
+      ) {
+        renderProjects(false);
+      }
+    } catch {
+      // silent fallback
     }
   }
 
   function renderMonitorMain(shouldFetch = true) {
-    const hasLiveCommits =
+    const isGithub = mainSource === 'github';
+    const hasLiveGithub =
+      isGithub &&
+      githubState &&
+      githubState.source === 'github-live' &&
+      Array.isArray(githubState.series7d);
+
+    const hasLiveLocal =
+      !isGithub &&
       gitState &&
       gitState.source === 'live' &&
       gitState[activeRange] &&
       gitState[activeRange].totalCommits > 0;
 
-    const dataset = hasLiveCommits ? gitState[activeRange] : ACTIVITY_DATA[activeRange];
+    let dataset;
+    let badgeText = 'Mode démo';
+    let badgeLive = false;
+    let chartCaption = 'Heures focus / jour';
+
+    if (hasLiveGithub) {
+      const series = activeRange === '7J' ? githubState.series7d : githubState.series30d;
+      const t = githubState.totals || {};
+      dataset = {
+        kpis: [
+          {
+            label: 'Events',
+            value: String(activeRange === '7J' ? t.events7d ?? 0 : t.events30d ?? 0),
+          },
+          {
+            label: 'Push/Commits',
+            value: String(activeRange === '7J' ? t.pushCommits7d ?? 0 : t.pushCommits30d ?? 0),
+          },
+          { label: 'Dépôts', value: String(t.publicRepos ?? 0) },
+        ],
+        points: series,
+      };
+      badgeText = githubState.stale ? 'GitHub (cache)' : 'GitHub public · 30j';
+      badgeLive = true;
+      chartCaption = `Activité publique · ${githubState.username}`;
+    } else if (hasLiveLocal) {
+      dataset = gitState[activeRange];
+      badgeText = 'Git local';
+      badgeLive = true;
+      chartCaption = 'Commits locaux / jour';
+    } else {
+      dataset = ACTIVITY_DATA[activeRange];
+      badgeText =
+        !isGithub && gitState && gitState.source === 'empty'
+          ? 'Mode démo · aucun dépôt'
+          : isGithub && githubState && githubState.source === 'unavailable'
+            ? 'Mode démo · GitHub hors ligne'
+            : 'Mode démo';
+    }
+
+    onMainScreenUpdate?.({
+      tag: hasLiveGithub ? 'GITHUB' : hasLiveLocal ? 'GIT LOCAL' : 'DÉMO',
+      range: activeRange,
+      points: dataset.points.map((p) => Number(p.hours ?? p.commits ?? 0)),
+    });
+
     bodyEl.innerHTML = '';
 
     const topRow = document.createElement('div');
     topRow.className = 'panel-row-between';
+
+    const leftCtrls = document.createElement('div');
+    leftCtrls.className = 'controls-left';
+
+    const srcGroup = document.createElement('div');
+    srcGroup.className = 'seg-group';
+    [
+      { id: 'local', label: 'Local' },
+      { id: 'github', label: 'GitHub' },
+    ].forEach((s) => {
+      const btn = document.createElement('button');
+      btn.className = `seg-btn${mainSource === s.id ? ' is-active' : ''}`;
+      btn.textContent = s.label;
+      btn.addEventListener('click', () => {
+        if (mainSource === s.id) return;
+        mainSource = s.id;
+        renderMonitorMain(true);
+      });
+      srcGroup.appendChild(btn);
+    });
+
     const rangeGroup = document.createElement('div');
     rangeGroup.className = 'seg-group';
     ['7J', '30J'].forEach((r) => {
@@ -158,15 +259,20 @@ export function createPanelController({
       rangeGroup.appendChild(btn);
     });
 
-    const sourceBadge = document.createElement('span');
-    sourceBadge.className = `source-badge${hasLiveCommits ? ' is-live' : ''}`;
-    sourceBadge.textContent = hasLiveCommits
-      ? 'Live · Git local'
-      : gitState && gitState.source === 'empty'
-        ? 'Démo · aucun dépôt Git'
-        : 'Mode démo';
-    topRow.append(rangeGroup, sourceBadge);
+    leftCtrls.append(srcGroup, rangeGroup);
+    topRow.appendChild(leftCtrls);
     bodyEl.appendChild(topRow);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'panel-row-between';
+    const chartNote = document.createElement('span');
+    chartNote.className = 'panel-meta';
+    chartNote.textContent = chartCaption;
+    const sourceBadge = document.createElement('span');
+    sourceBadge.className = `source-badge${badgeLive ? ' is-live' : ''}`;
+    sourceBadge.textContent = badgeText;
+    metaRow.append(chartNote, sourceBadge);
+    bodyEl.appendChild(metaRow);
 
     // 3 KPIs max (tabular-nums)
     const kpiGrid = document.createElement('div');
@@ -180,11 +286,6 @@ export function createPanelController({
     });
     bodyEl.appendChild(kpiGrid);
 
-    const chartNote = document.createElement('div');
-    chartNote.className = 'panel-meta';
-    chartNote.textContent = hasLiveCommits ? 'Commits / jour' : 'Heures focus / jour';
-    bodyEl.appendChild(chartNote);
-
     const wrap = document.createElement('div');
     wrap.className = 'chart-wrap';
     bodyEl.appendChild(wrap);
@@ -194,7 +295,7 @@ export function createPanelController({
     wrap.appendChild(chartTooltipEl);
 
     const W = 298;
-    const H = 196;
+    const H = 186;
     const M = { top: 14, right: 8, bottom: 26, left: 26 };
     const iw = W - M.left - M.right;
     const ih = H - M.top - M.bottom;
@@ -328,11 +429,15 @@ export function createPanelController({
         focusLine.attr('x1', bx).attr('x2', bx).style('opacity', 1);
         focusDot.attr('cx', bx).attr('cy', by).style('opacity', 1);
         bars.classed('is-hovered', (d) => d === best);
-        chartTooltipEl.innerHTML = hasLiveCommits
-          ? `<strong>${best.date || best.label}</strong> · ${best.commits} commit${best.commits > 1 ? 's' : ''}`
-          : `<strong>${best.label}</strong> · ${best.hours.toFixed(1).replace('.', ',')} h · ${best.commits} commits`;
+        if (hasLiveGithub) {
+          chartTooltipEl.innerHTML = `<strong>${best.date}</strong> · ${best.commits} commit${best.commits > 1 ? 's' : ''} · ${best.events} evt`;
+        } else if (hasLiveLocal) {
+          chartTooltipEl.innerHTML = `<strong>${best.date || best.label}</strong> · ${best.commits} commit${best.commits > 1 ? 's' : ''}`;
+        } else {
+          chartTooltipEl.innerHTML = `<strong>${best.label}</strong> · ${best.hours.toFixed(1).replace('.', ',')} h · ${best.commits} commits`;
+        }
         chartTooltipEl.style.opacity = '1';
-        const tx = Math.max(8, Math.min(wrap.clientWidth - 150, M.left + bx - 64));
+        const tx = Math.max(8, Math.min(wrap.clientWidth - 156, M.left + bx - 68));
         chartTooltipEl.style.transform = `translate(${tx}px, ${Math.max(2, by - 14)}px)`;
       })
       .on('mouseleave', () => {
@@ -342,7 +447,41 @@ export function createPanelController({
         chartTooltipEl.style.opacity = '0';
       });
 
-    if (shouldFetch) fetchGitData();
+    // Recent public GitHub actions list (3-5 clickable links)
+    if (hasLiveGithub && Array.isArray(githubState.recentEvents) && githubState.recentEvents.length > 0) {
+      const evTitle = document.createElement('div');
+      evTitle.className = 'panel-meta';
+      evTitle.textContent = 'Dernières actions publiques';
+      bodyEl.appendChild(evTitle);
+
+      const evList = document.createElement('div');
+      evList.className = 'event-list';
+      githubState.recentEvents.slice(0, 5).forEach((ev) => {
+        const a = document.createElement('a');
+        a.className = 'event-item';
+        a.href = ev.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        const dateShort = ev.date ? ev.date.slice(5) : '';
+        a.innerHTML = `
+          <div class="event-top">
+            <span class="event-repo"></span>
+            <span class="event-date"></span>
+          </div>
+          <div class="event-msg"></div>
+        `;
+        a.querySelector('.event-repo').textContent = ev.repo;
+        a.querySelector('.event-date').textContent = dateShort;
+        a.querySelector('.event-msg').textContent = ev.message;
+        evList.appendChild(a);
+      });
+      bodyEl.appendChild(evList);
+    }
+
+    if (shouldFetch) {
+      if (isGithub) fetchGithubData('Monitor_Main');
+      else fetchGitData();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -660,31 +799,112 @@ export function createPanelController({
   }
 
   // -------------------------------------------------------------------------
-  // 4. Wall_Frame / Shelf : Cartes projets & raccourcis
+  // 4. Wall_Frame / Shelf : QG 3D épinglé + vrais dépôts GitHub (ou fallback)
   // -------------------------------------------------------------------------
-  function renderProjects() {
+  function renderProjects(shouldFetch = true) {
     bodyEl.innerHTML = '';
+
+    const hasRepos =
+      githubState &&
+      githubState.source === 'github-live' &&
+      Array.isArray(githubState.repos) &&
+      githubState.repos.length > 0;
+
+    if (!hasRepos) {
+      const list = document.createElement('div');
+      list.className = 'project-list';
+      PROJECTS_DATA.forEach((p, idx) => {
+        const card = document.createElement('a');
+        card.className = 'project-card';
+        card.href = p.href;
+        card.style.animationDelay = `${idx * 70}ms`;
+        card.addEventListener('click', (e) => e.preventDefault());
+        card.innerHTML = `
+          <div class="project-top">
+            <span class="project-title">${p.title}</span>
+            <span class="project-tag">${p.tag}</span>
+          </div>
+          <div class="project-bottom">
+            <span class="project-meta">${p.meta}</span>
+            <span class="project-status">${p.status}</span>
+          </div>
+        `;
+        list.appendChild(card);
+      });
+      bodyEl.appendChild(list);
+      if (shouldFetch) fetchGithubData(activeZone);
+      return;
+    }
+
+    const headRow = document.createElement('div');
+    headRow.className = 'panel-row-between';
+    const note = document.createElement('span');
+    note.className = 'panel-meta';
+    note.textContent = `Dépôts publics · ${githubState.username}`;
+    const badge = document.createElement('span');
+    badge.className = 'source-badge is-live';
+    badge.textContent = githubState.stale ? 'Cache' : 'GitHub live';
+    headRow.append(note, badge);
+    bodyEl.appendChild(headRow);
+
     const list = document.createElement('div');
     list.className = 'project-list';
-    PROJECTS_DATA.forEach((p, idx) => {
+
+    // Always pin QG 3D first
+    const pinned = PROJECTS_DATA[0];
+    const pinCard = document.createElement('div');
+    pinCard.className = 'project-card';
+    pinCard.style.animationDelay = '0ms';
+    pinCard.innerHTML = `
+      <div class="project-top">
+        <span class="project-title"></span>
+        <span class="project-tag"></span>
+      </div>
+      <div class="project-bottom">
+        <span class="project-meta"></span>
+        <span class="project-status">Épinglé</span>
+      </div>
+    `;
+    pinCard.querySelector('.project-title').textContent = pinned.title;
+    pinCard.querySelector('.project-tag').textContent = pinned.tag;
+    pinCard.querySelector('.project-meta').textContent = pinned.meta;
+    list.appendChild(pinCard);
+
+    // Follow with 5 most recently updated public GitHub repositories
+    githubState.repos.slice(0, 5).forEach((repo, idx) => {
       const card = document.createElement('a');
       card.className = 'project-card';
-      card.href = p.href;
-      card.style.animationDelay = `${idx * 70}ms`;
-      card.addEventListener('click', (e) => e.preventDefault());
+      card.href = repo.html_url;
+      card.target = '_blank';
+      card.rel = 'noopener noreferrer';
+      card.style.animationDelay = `${(idx + 1) * 60}ms`;
+      const updated = typeof repo.updated_at === 'string' ? repo.updated_at.slice(0, 10) : '';
+      const desc = repo.description
+        ? repo.description.length > 56
+          ? `${repo.description.slice(0, 55)}…`
+          : repo.description
+        : updated
+          ? `Mis à jour · ${updated}`
+          : '';
       card.innerHTML = `
         <div class="project-top">
-          <span class="project-title">${p.title}</span>
-          <span class="project-tag">${p.tag}</span>
+          <span class="project-title"></span>
+          <span class="project-tag"></span>
         </div>
         <div class="project-bottom">
-          <span class="project-meta">${p.meta}</span>
-          <span class="project-status">${p.status}</span>
+          <span class="project-meta"></span>
+          <span class="project-status"></span>
         </div>
       `;
+      card.querySelector('.project-title').textContent = repo.name;
+      card.querySelector('.project-tag').textContent = repo.language || (repo.fork ? 'Fork' : 'Repo');
+      card.querySelector('.project-meta').textContent = desc;
+      card.querySelector('.project-status').textContent = updated.slice(5);
       list.appendChild(card);
     });
+
     bodyEl.appendChild(list);
+    if (shouldFetch) fetchGithubData(activeZone);
   }
 
   function open(meta) {
@@ -696,7 +916,7 @@ export function createPanelController({
     if (meta.id === 'Monitor_Main') renderMonitorMain(true);
     else if (meta.id === 'PC_Case') renderPcCase();
     else if (meta.id === 'Monitor_Side') renderMonitorSide();
-    else if (meta.id === 'Shelf' || meta.id === 'Wall_Frame') renderProjects();
+    else if (meta.id === 'Shelf' || meta.id === 'Wall_Frame') renderProjects(true);
 
     drawerEl.classList.add('is-open');
     drawerEl.setAttribute('aria-hidden', 'false');
@@ -709,9 +929,23 @@ export function createPanelController({
     drawerEl.setAttribute('aria-hidden', 'true');
   }
 
+  function addTask(title, tag = 'Agent') {
+    const clean = typeof title === 'string' ? title.trim().slice(0, 64) : '';
+    if (!clean) return;
+    tasksState.unshift({
+      id: `t_${Date.now()}`,
+      title: clean,
+      tag: typeof tag === 'string' && tag.trim() ? tag.trim().slice(0, 12) : 'Agent',
+      done: false,
+    });
+    commitTasks();
+    if (activeZone === 'Monitor_Side') renderMonitorSide();
+  }
+
   return {
     open,
     close,
+    addTask,
     getActiveZone: () => activeZone,
   };
 }
