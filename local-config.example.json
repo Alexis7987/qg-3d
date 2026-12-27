@@ -1,0 +1,7 @@
+{
+  "gitRepos": [
+    "C:/chemin/vers/ton/depot"
+  ],
+  "githubUser": "ton-utilisateur-github",
+  "bridgeToken": "remplace-ou-laisse-vide-pour-generation-auto"
+}
