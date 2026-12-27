@@ -324,8 +324,11 @@ function createMainMonitorLive() {
     [0, 96, '#6B7280'],
   ];
   const baseBars = [0.42, 0.65, 0.51, 0.80, 0.68, 0.45, 0.74, 0.88, 0.62, 0.55, 0.78, 0.48];
+  let liveMeta = { tag: 'DÉMO', range: '7J', points: null };
+  let lastT = 0;
 
   function draw(t) {
+    lastT = t;
     ctx.fillStyle = '#0E1218';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.fillStyle = '#141922';
@@ -339,6 +342,12 @@ function createMainMonitorLive() {
       ctx.arc(20 + i * 16, 15, 4, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    ctx.fillStyle = '#6BA4E8';
+    ctx.font = '500 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${liveMeta.tag} · ${liveMeta.range}`, c.width - 18, 20);
+    ctx.textAlign = 'left';
 
     ctx.fillStyle = '#11161E';
     ctx.fillRect(0, 31, 180, c.height - 31);
@@ -384,16 +393,20 @@ function createMainMonitorLive() {
       ctx.stroke();
     }
 
-    const pts = [
-      [646, 224 + Math.sin(t * 0.7) * 10],
-      [692, 198 + Math.cos(t * 0.65) * 12],
-      [740, 208 + Math.sin(t * 0.55 + 1.0) * 11],
-      [790, 158 + Math.cos(t * 0.6 + 0.6) * 13],
-      [840, 174 + Math.sin(t * 0.75 + 2.0) * 11],
-      [892, 126 + Math.cos(t * 0.5 + 1.4) * 12],
-      [944, 140 + Math.sin(t * 0.65 + 2.8) * 10],
-      [988, 112 + Math.cos(t * 0.7 + 0.3) * 11],
-    ];
+    const rawPts = liveMeta.points && liveMeta.points.length >= 2 ? liveMeta.points : null;
+    const sampleCount = rawPts ? Math.min(12, rawPts.length) : 12;
+    const maxRaw = rawPts ? Math.max(1, ...rawPts) : 1;
+    const normPts = Array.from({ length: sampleCount }, (_, i) => {
+      if (!rawPts) return baseBars[i % baseBars.length];
+      const idx = Math.floor((i / Math.max(1, sampleCount - 1)) * (rawPts.length - 1));
+      return Math.max(0.08, rawPts[idx] / maxRaw);
+    });
+
+    const pts = normPts.slice(0, 8).map((v, i, arr) => {
+      const x = 646 + (i / Math.max(1, arr.length - 1)) * (988 - 646);
+      const y = 248 - v * 124 + Math.sin(t * 0.7 + i * 0.8) * 5;
+      return [x, y];
+    });
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) {
@@ -413,18 +426,26 @@ function createMainMonitorLive() {
     ctx.fillStyle = ag;
     ctx.fill();
 
-    baseBars.forEach((v, i) => {
-      const wave = Math.sin(t * 1.1 + i * 0.62) * 0.09;
-      const bh = Math.max(0.18, Math.min(0.95, v + wave)) * 92;
-      ctx.fillStyle = i === 7 ? 'rgba(255, 184, 107, 0.72)' : 'rgba(156, 163, 175, 0.24)';
-      ctx.fillRect(646 + i * 29, 412 - bh, 18, bh);
+    const barGap = (988 - 646) / normPts.length;
+    normPts.forEach((v, i) => {
+      const wave = Math.sin(t * 1.1 + i * 0.62) * 0.05;
+      const bh = Math.max(0.10, Math.min(0.95, v + wave)) * 96;
+      ctx.fillStyle = v > 0.78 ? 'rgba(255, 184, 107, 0.72)' : 'rgba(156, 163, 175, 0.24)';
+      ctx.fillRect(646 + i * barGap, 412 - bh, Math.max(10, barGap - 8), bh);
     });
 
     tex.needsUpdate = true;
   }
 
+  function setData(meta) {
+    if (meta && typeof meta === 'object') {
+      liveMeta = meta;
+      draw(lastT);
+    }
+  }
+
   draw(0);
-  return { tex, draw };
+  return { tex, draw, setData };
 }
 
 function createSideMonitorLive() {
@@ -776,6 +797,9 @@ const panelCtrl = createPanelController({
   },
   onTelemetrySample: (sample) => {
     lastTelemetryLoad = sample;
+  },
+  onMainScreenUpdate: (meta) => {
+    mainScreenLive.setData(meta);
   },
 });
 
